@@ -5,14 +5,44 @@
 A scheduling engine that assigns staff to rotations (tasks or stations) across a week or two,
 respecting hard rules, optimizing soft goals, and explaining its decisions.
 
-**All data is synthetic.** This is a reimplementation inspired by an internal scheduling tool I built at work.
+**All data is synthetic.** This is a from-scratch reimplementation inspired by an internal scheduling tool I built at
+work: invented people, stations, and rules, and no proprietary code or data.
 
 **Status:** Milestone 4 of 4 in progress: the scheduling engine, explanations, overrides, API, and dashboard work end to
 end. Deployment is on the [Roadmap](#roadmap).
 
-## Demo
-
 ![Shift dashboard demo](docs/demo.gif)
+
+## What it demonstrates
+
+- **Constraint optimization:** a CP-SAT model with hard rules (no double-booking, rest periods, hour caps, trainer
+  pairing) and soft goals (fairness, preferences), where an impossible week returns the best partial schedule instead of
+  failing.
+- **Verification beyond unit tests:** an independent validator, an objective computed outside the solver, and exhaustive
+  checks that compare the model with brute force on tiny instances.
+- **Explainable, minimal-change edits:** pin or ban an assignment and the schedule is revised with as few changes as
+  possible; "why isn't Sam on Tuesday?" gets a plain-English answer.
+- **A full stack around it:** FastAPI + PostgreSQL service and a React + TypeScript dashboard.
+
+**Stack:** Python, OR-Tools (CP-SAT), FastAPI, SQLAlchemy, PostgreSQL, React, TypeScript, Docker, GitHub Actions.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[React dashboard] -->|HTTP /api| API[FastAPI routes]
+    API --> SVC[Service layer]
+    SVC --> DB[(PostgreSQL)]
+    subgraph CORE[scheduler: pure Python, no web or database code]
+        CP[CP-SAT solver]
+        EXP[Explanations and overrides]
+        VAL[Independent validator]
+    end
+    SVC --> CP
+    SVC --> EXP
+    SVC --> VAL
+    EXP --> CP
+```
 
 ## The model
 
@@ -43,8 +73,8 @@ python -m scripts.demo --seed 3 --tightness 1.2 --algo cpsat
 python -m scripts.benchmark --quick
 ```
 
-Requires Python 3.10+ (3.12 recommended). The API tests need Postgres (see [Running the API](#running-the-api)); without it
-they are skipped with a message.
+Requires Python 3.10+ (3.12 recommended); Node 20+ for the dashboard. The API tests need Postgres (see
+[Running the API](#running-the-api)); without it they are skipped with a message.
 
 ## Project layout
 
@@ -66,6 +96,10 @@ api/             FastAPI + SQLAlchemy service
   service.py     loads data, calls the scheduler, stores results
   models.py      database tables
   schemas.py     request and response shapes
+  config.py, db.py, errors.py, seed.py
+frontend/        React + TypeScript dashboard (Vite)
+  src/lib/       pure logic with unit tests: colors, grid layout, forms, dates, errors
+  src/components/
 scripts/
   demo.py, benchmark.py, explain_demo.py, seed_db.py
 tests/           unit tests, exhaustive model checks, real-solver tests; tests/api needs Postgres
@@ -191,9 +225,12 @@ each other.
   tiny stand-in that tries every 0/1 assignment; for tiny instances the model's optimum is compared with a brute-force
   search that uses only the validator and the evaluator, and every solution the model considers optimal must be valid
   (and must honor any pins and bans). These tests run without OR-Tools.
-- **Mutation checks.** I deliberately broke the model and the override, explanation, and serialization code (dropping each
-  constraint and objective term, ignoring pins and bans, flipping signs, and so on) and confirmed the tests fail each time.
+- **Mutation checks.** I deliberately broke the model and the override, explanation, serialization, and dashboard-logic
+  code (dropping each constraint and objective term, ignoring pins and bans, flipping signs, inverting a color
+  contrast check, and so on) and confirmed the tests fail each time.
 - **Explanations** are tested end to end with an exhaustive stand-in solver, so they run without OR-Tools.
+- **Dashboard logic** (color contrast, grid layout, form validation, dates, error messages) is plain functions with unit
+  tests (`npm test`); the React components on top are thin and are not covered by automated tests.
 - **Real-solver and API tests** (`tests/test_cpsat.py`, `tests/test_explain_cpsat.py`, `tests/api/`) check the OR-Tools
   and database integration on realistic instances.
 
@@ -282,14 +319,18 @@ npm run typecheck && npm run build
 - [x] CP-SAT solver with soft coverage and a benchmark against greedy
 - [x] Explanations ("why isn't Sam on Tuesday?") and manual overrides with a stability penalty
 - [x] FastAPI + PostgreSQL
+- [x] React dashboard: employee cards (rank color), rotation editor, schedule grid, eligible-staff dropdowns
+- [ ] Deployment (read-only public demo)
 - [ ] Rule: maximum consecutive working days (validator and solver)
-- [X] React dashboard: employee cards (rank color), rotation editor, schedule grid, eligible-staff dropdowns
-- [ ] Deployment
+- [ ] Test sensitivity to the objective weights (for example, raise the training weight and re-run the benchmark)
 
 ## Known limits
 
+- Not a labor-law compliance engine. The rules are illustrative.
 - Shifts live within a single day (no overnight blocks yet).
 - The greedy baseline can't look ahead or undo choices; that is the point of comparing it with a solver.
+- The objective weights are judgment calls; I haven't tested how sensitive the conclusions are to them.
 - The benchmark instances are small and synthetic, and CP-SAT solves them to optimality almost instantly.
 - Solves run inside the request (capped at 30 s), so a busy server would need a job queue.
 - There is no authentication or per-user audit identity, so none of this is production-ready.
+- The schema is created with `create_all`; add migrations before changing existing tables.
