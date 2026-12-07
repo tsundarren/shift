@@ -9,12 +9,13 @@ interface Props {
   scheduleId: number;
   slot: SlotView;
   locks: Lock[];
+  readOnly: boolean;
   revision: number;
   onRevised: (detail: ScheduleDetail) => void;
   onClose: () => void;
 }
 
-export default function SlotPanel({ scheduleId, slot, locks, revision, onRevised, onClose }: Props) {
+export default function SlotPanel({ scheduleId, slot, locks, readOnly, revision, onRevised, onClose }: Props) {
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const [explanation, setExplanation] = useState<Explanation | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -89,14 +90,14 @@ export default function SlotPanel({ scheduleId, slot, locks, revision, onRevised
         <>
           <h4>On this shift</h4>
           {assigned.length === 0 && <p className="muted">Nobody.</p>}
-          <ul>{assigned.map((c) => row(c, <button disabled={busy} onClick={() => void ban(c)}>Keep off this shift</button>))}</ul>
+          <ul>{assigned.map((c) => row(c, readOnly ? <></> : <button disabled={busy} onClick={() => void ban(c)}>Keep off this shift</button>))}</ul>
 
-          <h4>Could be added</h4>
+          <h4>{readOnly ? "Others who could work this shift" : "Could be added"}</h4>
           {eligible.length === 0 && <p className="muted">Nobody else is eligible.</p>}
           <ul>
             {eligible.map((c) => row(c, (
               <>
-                <button className="primary" disabled={busy} onClick={() => void pin(c)}>Put here</button>
+                {!readOnly && <button className="primary" disabled={busy} onClick={() => void pin(c)}>Put here</button>}
                 <button disabled={busy} onClick={() => void why(c)}>Why not?</button>
               </>
             )))}
