@@ -8,11 +8,11 @@ import { describeAssignment } from "../lib/people";
 import Chip from "./Chip";
 import SlotPanel from "./SlotPanel";
 
-interface Props { employees: Employee[]; rotations: Rotation[] }
+interface Props { employees: Employee[]; rotations: Rotation[]; readOnly: boolean }
 
 const slotLabel = (s: SlotView) => `${s.rotation_name} ${s.block}, ${s.weekday.slice(0, 3)} ${shortDate(s.date)}`;
 
-export default function ScheduleView({ employees, rotations }: Props) {
+export default function ScheduleView({ employees, rotations, readOnly }: Props) {
   const [schedules, setSchedules] = useState<ScheduleMeta[]>([]);
   const [detail, setDetail] = useState<ScheduleDetail | null>(null);
   const [revision, setRevision] = useState(0); // bumped on every change so the slot panel refetches
@@ -96,6 +96,7 @@ export default function ScheduleView({ employees, rotations }: Props) {
         )}
       </div>
 
+      {!readOnly && (
       <div className="editor">
         <div className="row">
           <label>Name <input value={name} onChange={(e) => setName(e.target.value)} /></label>
@@ -113,10 +114,11 @@ export default function ScheduleView({ employees, rotations }: Props) {
           <button className="primary" disabled={busy !== null} onClick={() => void create()}>Create schedule</button>
         </div>
       </div>
+      )}
 
       {busy && <p className="muted">{busy}</p>}
       {error && <p className="error">{error}</p>}
-      {!detail && !busy && <p className="muted">No schedule yet. Add rotations and team members, then create one.</p>}
+      {!detail && !busy && <p className="muted">{readOnly ? "No schedule has been published yet." : "No schedule yet. Add rotations and team members, then create one."}</p>}
 
       {detail && summary && grid && (
         <>
@@ -183,6 +185,7 @@ export default function ScheduleView({ employees, rotations }: Props) {
                 scheduleId={detail.schedule.id}
                 slot={selected}
                 locks={detail.locks}
+                readOnly={readOnly}
                 revision={revision}
                 onRevised={(d) => show(d, true)}
                 onClose={() => setSelectedSlotId(null)}
@@ -200,7 +203,7 @@ export default function ScheduleView({ employees, rotations }: Props) {
                   return (
                     <li key={l.id}>
                       <span className="badge">{l.kind === "pin" ? "Pinned" : "Kept off"}</span> {names.get(l.employee_id) ?? `Employee ${l.employee_id}`}
-                      {" "}on {slot ? slotLabel(slot) : l.slot_id} <button onClick={() => void unlock(l)}>Unlock</button>
+                      {" "}on {slot ? slotLabel(slot) : l.slot_id} {!readOnly && <button onClick={() => void unlock(l)}>Unlock</button>}
                     </li>
                   );
                 })}

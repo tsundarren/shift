@@ -52,6 +52,8 @@ export interface Explanation {
 }
 export interface AuditEntry { id: number; at: string | null; action: string; entity_type: string; entity_id: string; details: Record<string, unknown> }
 
+export interface AppConfig { read_only: boolean; max_solve_seconds: number }
+
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
     super(message);
@@ -75,6 +77,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const send = (method: string, body?: unknown): RequestInit => ({ method, body: body === undefined ? undefined : JSON.stringify(body) });
 
 export const api = {
+  config: () => request<AppConfig>("/api/config"),
   listRotations: () => request<Rotation[]>("/api/rotations"),
   saveRotation: (id: number | null, body: RotationInput) =>
     id === null ? request<Rotation>("/api/rotations", send("POST", body)) : request<Rotation>(`/api/rotations/${id}`, send("PUT", body)),

@@ -1,11 +1,22 @@
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from . import service
+from . import config, service
 from .db import get_session
+from .limits import SlidingWindowLimiter, SolveGate, client_key, effective_time_limit
 from .schemas import EmployeeIn, EmployeeOut, OverridesIn, RotationIn, RotationOut, ScheduleIn
 
 router = APIRouter(prefix="/api")
+
+solve_gate = SolveGate(config.max_concurrent_solves())
+explain_limiter = SlidingWindowLimiter(config.explain_requests_per_minute())
+
+
+@router.get("/config")
+def get_config():
+    """What the dashboard needs to know about this deployment."""
+    return {"read_only": config.read_only(), "max_solve_seconds": config.demo_max_solve_seconds() if config.read_only() else 30}
+
 
 
 # ---- rotations ----
@@ -61,8 +72,9 @@ def list_schedules(session: Session = Depends(get_session)):
 @router.post("/schedules", status_code=201)
 def create_schedule(body: ScheduleIn, session: Session = Depends(get_session)):
     """Solves synchronously, so the request takes up to `time_limit` seconds."""
-    return service.create_schedule(session, name=body.name, start_date=body.start_date, num_days=body.num_days,
-                                   time_limit=body.time_limit)
+    with solve_gate.slot():
+        return service.create_schedule(session, name=body.name, start_date=body.start_date, num_days=body.num_days,
+                                       time_limit=body.time_limit)
 
 
 @router.get("/schedules/{schedule_id}")
@@ -78,8 +90,9 @@ def slot_candidates(schedule_id: int, slot_id: str, session: Session = Depends(g
 
 @router.post("/schedules/{schedule_id}/overrides")
 def revise_schedule(schedule_id: int, body: OverridesIn, session: Session = Depends(get_session)):
-    return service.revise_schedule(session, schedule_id, [p.model_dump() for p in body.pins],
-                                   [b.model_dump() for b in body.bans], body.time_limit)
+    with solve_gate.slot():
+        return service.revise_schedule(session, schedule_id, [p.model_dump() for p in body.pins],
+                                       [b.model_dump() for b in body.bans], body.time_limit)
 
 
 @router.delete("/schedules/{schedule_id}/locks/{lock_id}", status_code=204)
@@ -89,9 +102,12 @@ def remove_lock(schedule_id: int, lock_id: int, session: Session = Depends(get_s
 
 
 @router.get("/schedules/{schedule_id}/explain")
-def explain(schedule_id: int, employee_id: int, slot_id: str, time_limit: float = Query(default=10, ge=1, le=30),
-            session: Session = Depends(get_session)):
-    return service.explain(session, schedule_id, employee_id, slot_id, time_limit)
+def explain(request: Request, schedule_id: int, employee_id: int, slot_id: str,
+            time_limit: float = Query(default=10, ge=1, le=30), session: Session = Depends(get_session)):
+    explain_limiter.check(client_key(request.headers.get("x-forwarded-for"), request.client.host if request.client else None))
+    limit = effective_time_limit(time_limit, read_only=config.read_only(), demo_cap=config.demo_max_solve_seconds())
+    with solve_gate.slot():
+        return service.explain(session, schedule_id, employee_id, slot_id, limit)
 
 
 @router.get("/audit")

@@ -15,6 +15,7 @@ from scheduler.overrides import describe_change
 from scheduler.serialize import (build_instance, candidates_view, eid, employee_from_row, format_hhmm, parse_hhmm,
                                  parse_id, rid, rotation_from_row, schedule_view)
 
+from . import config
 from .errors import Conflict, Invalid, NotFound
 from .models import (AssignmentRow, AuditRow, AvailabilityRow, BlockRow, EmployeeRotationRow, EmployeeRow, LockRow,
                      RotationRow, ScheduleRow, TimeOffRow)
@@ -258,11 +259,11 @@ def list_schedules(session: Session) -> list[dict]:
 
 
 def create_schedule(session: Session, *, name: str, start_date: date, num_days: int, time_limit: float,
-                    workers: int = 8, seed: int = 0) -> dict:
+                    workers: int | None = None, seed: int = 0) -> dict:
     instance = build_schedule_instance(session, start_date, num_days)
     if not instance.rotations or not instance.employees:
         raise Invalid("add at least one rotation and one employee before scheduling")
-    result = solve_cpsat(instance, time_limit=time_limit, workers=workers, seed=seed)
+    result = solve_cpsat(instance, time_limit=time_limit, workers=workers or config.solver_workers(), seed=seed)
     if result.status not in ("OPTIMAL", "FEASIBLE"):
         raise Conflict(f"the solver found no schedule ({result.status})")
     schedule = ScheduleRow(name=name, start_date=start_date, num_days=num_days, solver_status=result.status,
@@ -278,7 +279,7 @@ def create_schedule(session: Session, *, name: str, start_date: date, num_days: 
 
 
 def revise_schedule(session: Session, schedule_id: int, pins: list[dict], bans: list[dict], time_limit: float,
-                    workers: int = 8) -> dict:
+                    workers: int | None = None) -> dict:
     """Apply manual pins/bans on top of the existing locks, changing as little as possible.
     The schedule row is locked for the duration so two simultaneous revisions can't clobber each other."""
     schedule = _get_schedule(session, schedule_id, lock=True)
@@ -290,7 +291,8 @@ def revise_schedule(session: Session, schedule_id: int, pins: list[dict], bans: 
     all_pins = (old_pins - new_bans) | new_pins  # the latest decision about an assignment wins
     all_bans = (old_bans - new_pins) | new_bans
 
-    revision = apply_overrides(instance, current, pins=all_pins, bans=all_bans, time_limit=time_limit, workers=workers, seed=0)
+    revision = apply_overrides(instance, current, pins=all_pins, bans=all_bans, time_limit=time_limit,
+                                workers=workers or config.solver_workers(), seed=0)
     if not revision.ok:
         if revision.problems:
             raise Invalid("; ".join(p.message for p in revision.problems))
@@ -332,7 +334,7 @@ def explain(session: Session, schedule_id: int, employee_id: int, slot_id: str, 
         raise NotFound("unknown employee or slot for this schedule")
     pins, bans = _lock_sets(_locks(session, schedule_id))
     x = explain_assignment(instance, _current(session, schedule), eid(employee_id), slot_id, locked_pins=pins, locked_bans=bans,
-                           time_limit=time_limit, workers=8, seed=0)
+                           time_limit=time_limit, workers=config.solver_workers(), seed=0)
     delta = x.cost_delta
     return dict(
         employee_id=employee_id, slot_id=slot_id, status=x.status, summary=x.summary, proven_optimal=x.proven_optimal,
