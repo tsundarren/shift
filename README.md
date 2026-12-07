@@ -8,10 +8,17 @@ respecting hard rules, optimizing soft goals, and explaining its decisions.
 **All data is synthetic.** This is a from-scratch reimplementation inspired by an internal scheduling tool I built at
 work: invented people, stations, and rules, and no proprietary code or data.
 
-**Status:** Milestone 4 of 4 in progress: the scheduling engine, explanations, overrides, API, and dashboard work end to
-end. Deployment is on the [Roadmap](#roadmap).
+**Status:** core engine, explanations, overrides, API, and dashboard all work end to end, with a live read-only demo
+deployed. Remaining work is listed in the [Roadmap](#roadmap).
+
+## Live demo
+
+**https://shift-07dn.onrender.com** (synthetic data, read-only)
 
 ![Shift dashboard demo](docs/demo.gif)
+
+Hosted on free tiers (Render and Neon): the first load after a quiet period can take about a minute while the service
+wakes up.
 
 ## What it demonstrates
 
@@ -22,9 +29,11 @@ end. Deployment is on the [Roadmap](#roadmap).
   checks that compare the model with brute force on tiny instances.
 - **Explainable, minimal-change edits:** pin or ban an assignment and the schedule is revised with as few changes as
   possible; "why isn't Sam on Tuesday?" gets a plain-English answer.
-- **A full stack around it:** FastAPI + PostgreSQL service and a React + TypeScript dashboard.
+- **A full stack around it:** FastAPI + PostgreSQL service and a React + TypeScript dashboard, deployed with a
+  read-only mode and overload protection for public access.
 
-**Stack:** Python, OR-Tools (CP-SAT), FastAPI, SQLAlchemy, PostgreSQL, React, TypeScript, Docker, GitHub Actions.
+**Stack:** Python, OR-Tools (CP-SAT), FastAPI, SQLAlchemy, PostgreSQL, React, TypeScript, Docker, GitHub Actions. Hosted
+on Render (app) and Neon (database).
 
 ## Architecture
 
@@ -91,19 +100,22 @@ scheduler/       pure Python: no web or database code
   serialize.py   rows <-> domain objects, and the grid and dropdown payloads
   metrics.py     quality report
 api/             FastAPI + SQLAlchemy service
-  main.py        app and error handlers
+  main.py        app, error handlers, read-only guard middleware
   routes.py      HTTP routes (thin)
   service.py     loads data, calls the scheduler, stores results
   models.py      database tables
   schemas.py     request and response shapes
-  config.py, db.py, errors.py, seed.py
+  config.py      environment settings (demo mode, solve limits)
+  limits.py      rate limiting and solve-concurrency gate for the public demo
+  db.py, errors.py, seed.py
 frontend/        React + TypeScript dashboard (Vite)
   src/lib/       pure logic with unit tests: colors, grid layout, forms, dates, errors
   src/components/
 scripts/
-  demo.py, benchmark.py, explain_demo.py, seed_db.py
+  demo.py, benchmark.py, explain_demo.py, seed_db.py, seed_demo.py
 tests/           unit tests, exhaustive model checks, real-solver tests; tests/api needs Postgres
-Dockerfile, docker-compose.yml
+Dockerfile       multi-stage: builds the dashboard, then serves it and the API from one image
+docker-compose.yml
 ```
 
 ## Design decisions
@@ -189,6 +201,7 @@ so a missing database fails the build instead of skipping.
 
 | Endpoint | What it does |
 |---|---|
+| `GET /api/config` | Whether this deployment is read-only, and the solve time limit that applies. |
 | `GET/POST /api/rotations`, `PUT/DELETE /api/rotations/{id}` | Rotations with blocks, headcount per block, weekdays. `DELETE` archives. |
 | `GET/POST /api/employees`, `PUT/DELETE /api/employees/{id}` | Name, free-text rank, hex color, per-rotation level (`training`, `trained`, `trainer`), weekly availability windows, time off. `DELETE` archives. |
 | `POST /api/schedules` | Solve a schedule for a start date and number of days. Synchronous: takes up to `time_limit` seconds. |
@@ -198,6 +211,9 @@ so a missing database fails the build instead of skipping.
 | `DELETE /api/schedules/{id}/locks/{lock}` | Forget a pin or ban (assignments stay until the next revision). |
 | `GET /api/schedules/{id}/explain?employee_id=&slot_id=` | "Why isn't Sam on Tuesday?" in plain English, with what would move and what it would cost. |
 | `GET /api/audit` | Append-only record of changes. |
+
+Every write endpoint (`POST`, `PUT`, `DELETE` under `/api`) is refused with `403` when the deployment is in read-only
+mode (see [Deployment and demo mode](#deployment-and-demo-mode)).
 
 ## Design decisions: API and data
 
@@ -225,14 +241,15 @@ each other.
   tiny stand-in that tries every 0/1 assignment; for tiny instances the model's optimum is compared with a brute-force
   search that uses only the validator and the evaluator, and every solution the model considers optimal must be valid
   (and must honor any pins and bans). These tests run without OR-Tools.
-- **Mutation checks.** I deliberately broke the model and the override, explanation, serialization, and dashboard-logic
-  code (dropping each constraint and objective term, ignoring pins and bans, flipping signs, inverting a color
-  contrast check, and so on) and confirmed the tests fail each time.
+- **Mutation checks.** I deliberately broke the model and the override, explanation, serialization, dashboard-logic, and
+  rate-limiting code (dropping each constraint and objective term, ignoring pins and bans, flipping signs, inverting a
+  color contrast check, letting a rate limiter's bucket leak across visitors, and so on) and confirmed the tests fail
+  each time.
 - **Explanations** are tested end to end with an exhaustive stand-in solver, so they run without OR-Tools.
 - **Dashboard logic** (color contrast, grid layout, form validation, dates, error messages) is plain functions with unit
   tests (`npm test`); the React components on top are thin and are not covered by automated tests.
 - **Real-solver and API tests** (`tests/test_cpsat.py`, `tests/test_explain_cpsat.py`, `tests/api/`) check the OR-Tools
-  and database integration on realistic instances.
+  and database integration on realistic instances, including the read-only guard and the demo-mode solve limits.
 
 These tests verify that the model implements the intended constraints and objective, not the correctness of OR-Tools itself.
 
@@ -306,12 +323,46 @@ cd frontend && npm install && npm run dev                      # dashboard on ht
 **Design decisions.** Everything that can be wrong without a browser (color contrast, grid layout, form validation, date
 handling, error messages) lives in `frontend/src/lib` as plain functions with unit tests; the React components are thin.
 Text color on every pill is chosen by WCAG contrast, so any user-picked color stays readable. In development, Vite
-proxies `/api` to the API, so there is no CORS setup.
+proxies `/api` to the API, so there is no CORS setup. The dashboard reads `/api/config` on load and hides every
+add/edit/override control when the deployment is read-only, showing a banner instead.
 
 ```bash
 cd frontend && npm test          # logic tests
 npm run typecheck && npm run build
 ```
+
+## Deployment and demo mode
+
+One container serves the API and the built dashboard (the multi-stage `Dockerfile`). The database is external Postgres
+(Neon). The live demo runs on Render.
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Postgres connection string (`postgres://` and `postgresql://` are accepted) |
+| `READ_ONLY` | `1` refuses every write (`POST`, `PUT`, `DELETE` under `/api`) |
+| `DEMO_MAX_SOLVE_SECONDS` | In read-only mode, the longest a visitor's request can make the solver run (default 3) |
+| `SOLVER_WORKERS` | Solver threads per solve (default 8; use 1 on a small host) |
+| `MAX_CONCURRENT_SOLVES` | Solves allowed at once; extra requests get a polite 503 (default 2; the demo uses 1) |
+| `EXPLAIN_REQUESTS_PER_MINUTE` | Per visitor; extra requests get a 429 (default 20; 0 turns it off) |
+
+```bash
+# One-off, from a trusted machine: load a generated team and a solved schedule into the hosted database
+DATABASE_URL='postgresql://...' python -m scripts.seed_demo --reset
+```
+
+**Why read-only, and how it is enforced.** The only expensive thing this server does is run the solver, so a public
+version with write access would invite abuse. Writes are refused in one place (a middleware that rejects every non-GET
+request under `/api`), so a route added later can't forget the check. The one solver-backed read, the explanation, is
+capped at a few seconds, limited per visitor, and gated so only a fixed number run at once; excess requests are turned
+away instead of queuing up, which keeps a small server responsive.
+
+**Data gets in only through the seed script**, run from a trusted machine, so the hosted app never needs an admin
+interface or credentials.
+
+**Limits.** The per-visitor rate limit keys on the first `X-Forwarded-For` address, which a determined visitor can
+forge; it protects against accidents and honest traffic, not an attacker. There is no authentication. The seeded
+schedule uses a fixed set of dates, so re-run the seed script to refresh it. The free hosting tiers sleep when idle, so
+the first request after a quiet period is slow.
 
 ## Roadmap
 
@@ -320,7 +371,7 @@ npm run typecheck && npm run build
 - [x] Explanations ("why isn't Sam on Tuesday?") and manual overrides with a stability penalty
 - [x] FastAPI + PostgreSQL
 - [x] React dashboard: employee cards (rank color), rotation editor, schedule grid, eligible-staff dropdowns
-- [ ] Deployment (read-only public demo)
+- [x] Deployment: read-only public demo on Render and Neon, with overload protection
 - [ ] Rule: maximum consecutive working days (validator and solver)
 - [ ] Test sensitivity to the objective weights (for example, raise the training weight and re-run the benchmark)
 
@@ -331,6 +382,7 @@ npm run typecheck && npm run build
 - The greedy baseline can't look ahead or undo choices; that is the point of comparing it with a solver.
 - The objective weights are judgment calls; I haven't tested how sensitive the conclusions are to them.
 - The benchmark instances are small and synthetic, and CP-SAT solves them to optimality almost instantly.
-- Solves run inside the request (capped at 30 s), so a busy server would need a job queue.
-- There is no authentication or per-user audit identity, so none of this is production-ready.
+- Solves run inside the request (capped at 30 s locally, 3 s on the public demo), so a busier deployment would need a
+  job queue.
+- There is no authentication or per-user audit identity, so none of this is production-ready outside the read-only demo.
 - The schema is created with `create_all`; add migrations before changing existing tables.
